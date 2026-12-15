@@ -1,0 +1,63 @@
+package com.osrsbestinslot.export;
+
+import java.util.*;
+
+final class EventObservationContext
+{
+    static final Set<String> MODES = Collections.unmodifiableSet(new HashSet<>(SnapshotBuilder.ACCOUNT_TYPES));
+    private String owner, session, mode;
+    private long sequence, observedAt;
+    private Integer tick;
+
+    synchronized void clear() { owner = session = mode = null; sequence = observedAt = 0; tick = null; }
+    private void bind(String identity)
+    {
+        if (!Objects.equals(owner, identity))
+        {
+            clear(); owner = identity; session = EventSpool.newEventId();
+        }
+    }
+    synchronized void observe(String identity, String accountMode, int gameTick, long now)
+    {
+        if (identity == null) { clear(); return; }
+        bind(identity);
+        mode = MODES.contains(accountMode) ? accountMode : null;
+        tick = gameTick >= 0 ? gameTick : null;
+        observedAt = now;
+    }
+    synchronized Map<String,Object> event(String identity, String version, long now)
+    {
+        if (identity == null) return null;
+        bind(identity);
+        boolean fresh = observedAt > 0 && now >= observedAt && now - observedAt <= 10_000;
+        return Fields.of("schema_v", 1, "collector_session", session, "sequence", ++sequence,
+            "plugin_version", version, "source", "public_event_emitter",
+            "context_status", fresh ? "observed_client_tick" : "unknown_or_stale",
+            "context_observed_at_ms", fresh ? observedAt : null, "context_tick", fresh ? tick : null,
+            "account_mode", fresh ? mode : null, "account_mode_source", fresh && mode != null ? "varbit_1777" : null);
+    }
+
+    static Map<String,Object> project(Object input)
+    {
+        Map<String,Object> out = new LinkedHashMap<>();
+        if (!(input instanceof Map)) return out;
+        Map<?,?> m = (Map<?,?>)input;
+        for (String key : Arrays.asList("schema_v", "sequence", "context_observed_at_ms", "context_tick"))
+        {
+            Object v = m.get(key);
+            if (v == null || v instanceof Number && Double.isFinite(((Number)v).doubleValue())
+                && ((Number)v).doubleValue() >= 0 && ((Number)v).doubleValue() <= 9007199254740991D
+                && ((Number)v).doubleValue() == ((Number)v).longValue()) out.put(key,v);
+        }
+        Object s = m.get("collector_session"), v = m.get("plugin_version"), mode = m.get("account_mode");
+        if (s instanceof String && ((String)s).matches("[a-f0-9]{32}")) out.put("collector_session",s);
+        if (v instanceof String && ((String)v).matches("[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}")) out.put("plugin_version",v);
+        if (mode == null || MODES.contains(mode)) out.put("account_mode",mode);
+        if ("public_event_emitter".equals(m.get("source"))) out.put("source",m.get("source"));
+        if ("observed_client_tick".equals(m.get("context_status")) || "unknown_or_stale".equals(m.get("context_status")))
+            out.put("context_status",m.get("context_status"));
+        if (m.get("account_mode_source") == null || "varbit_1777".equals(m.get("account_mode_source")))
+            out.put("account_mode_source",m.get("account_mode_source"));
+        return out;
+    }
+}
